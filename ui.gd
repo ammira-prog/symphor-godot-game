@@ -38,6 +38,9 @@ var pause_sound_button: Button
 var over_score_label: Label
 var over_distance_label: Label
 var over_best_label: Label
+var over_gems_label: Label
+var over_close_label: Label
+var gem_label: Label
 
 var splash_root: Control
 var splash_tween: Tween
@@ -180,9 +183,9 @@ func _finish_splash() -> void:
 # ---------------------------------------------------------------------------
 # Screens
 # ---------------------------------------------------------------------------
-func show_menu(best_score: int, best_distance: int, sound_on: bool) -> void:
+func show_menu(best_score: int, best_distance: int, gems: int, sound_on: bool) -> void:
 	_hide_screens()
-	menu_best_label.text = "Best score: %d\nBest distance: %dm" % [best_score, best_distance]
+	menu_best_label.text = "Best score: %d\nBest distance: %dm\nGems: %d" % [best_score, best_distance, gems]
 	set_sound_text(sound_on)
 	menu_panel.show()
 
@@ -200,11 +203,13 @@ func show_paused(sound_on: bool) -> void:
 	pause_panel.show()
 
 
-func show_game_over(score: int, distance_m: int, best_score: int, new_best: bool) -> void:
+func show_game_over(score: int, distance_m: int, best_score: int, new_best: bool, gems: int, total_gems: int, close_calls: int) -> void:
 	_hide_screens()
 	_set_hud_visible(false)
 	over_score_label.text = "Score: %d" % score
 	over_distance_label.text = "Distance: %dm" % distance_m
+	over_gems_label.text = "Gems: +%d   (total %d)" % [gems, total_gems]
+	over_close_label.text = "Close calls: %d" % close_calls
 	if new_best:
 		over_best_label.text = "NEW BEST!"
 		over_best_label.add_theme_color_override("font_color", TITLE_COLOR)
@@ -228,9 +233,14 @@ func _hide_screens() -> void:
 	_set_hud_visible(false)
 
 
+func set_gems(count: int) -> void:
+	gem_label.text = "Gems:" + str(count)
+
+
 func _set_hud_visible(shown: bool) -> void:
 	score_label.visible = shown
 	distance_label.visible = shown
+	gem_label.visible = shown
 
 
 # ---------------------------------------------------------------------------
@@ -244,6 +254,13 @@ func _build_hud() -> void:
 	distance_label.size = Vector2(720.0, 44.0)
 	distance_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	distance_label.add_theme_font_size_override("font_size", 36)
+
+	gem_label = Label.new()
+	gem_label.text = "Gems:0"
+	gem_label.add_theme_font_size_override("font_size", 32)
+	gem_label.add_theme_color_override("font_color", Color(0.45, 0.92, 1.0))
+	add_child(gem_label)
+	gem_label.position = Vector2(24.0, 66.0)
 
 	pause_button = Button.new()
 	pause_button.text = "II"
@@ -284,6 +301,8 @@ func _build_game_over() -> void:
 	_add_label(box, "GAME OVER", 88, TITLE_COLOR)
 	over_score_label = _add_label(box, "", 44, TEXT_COLOR)
 	over_distance_label = _add_label(box, "", 44, TEXT_COLOR)
+	over_gems_label = _add_label(box, "", 36, Color(0.45, 0.92, 1.0))
+	over_close_label = _add_label(box, "", 34, TEXT_COLOR)
 	over_best_label = _add_label(box, "", 38, TEXT_COLOR)
 	_add_spacer(box, 30.0)
 	_add_button(box, "RESTART", func(): restart_pressed.emit())

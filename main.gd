@@ -2,27 +2,40 @@ extends Node2D
 
 enum State { MENU, PLAYING, PAUSED, GAME_OVER }
 
+const GemScript := preload("res://gem.gd")
+
 const SCREEN_W := 720.0
 const PLAYER_X := 150.0
+const PLAYER_RADIUS := 26.0
 const SAVE_PATH := "user://symphor_save.cfg"
 
 # ---------------------------------------------------------------------------
 # PROGRESSION (all distances are in metres)
 # ---------------------------------------------------------------------------
-const OVERHEAD_START := 50.0     # from here ground and overhead obstacles alternate
-const CYCLE_LENGTH := 550.0      # the pattern resets every 550m (distance never resets)
-const RANDOM_START := 800.0      # random height changes start here...
-const RANDOM_CYCLE := 2          # ...or in the third loop, whichever comes first
-const TRIANGLE_HEIGHT := 620.0
+# Each obstacle type is introduced once, at its milestone. After that the
+# game picks randomly from everything unlocked so far.
+const UNLOCK := {
+	"overhead": 50.0,    # ceiling obstacles join the ground ones
+	"fall": 350.0,       # drops from the ceiling
+	"triangle": 400.0,   # ground spike
+	"rise": 520.0,       # shoots up from the floor
+}
+const INTRO_ORDER := ["overhead", "fall", "triangle", "rise"]
 
-# Special obstacles, in order. [distance inside the loop, type]
-const EVENTS := [
-	[350.0, "fall"],
-	[400.0, "triangle"],
-	[400.0, "fall"],
-	[480.0, "fall"],
-	[520.0, "rise"],
-]
+const CYCLE_LENGTH := 550.0      # speed bonus + height shuffle reset every 550m
+const RANDOM_START := 800.0      # bigger height variation from here...
+const RANDOM_CYCLE := 2          # ...or in the third loop, whichever comes first
+
+# ---------------------------------------------------------------------------
+# VARIETY
+# ---------------------------------------------------------------------------
+const SWITCH_SIDE_CHANCE := 0.7     # usually the next obstacle is on the other side
+const MAX_SAME_SIDE := 2            # never more than 2 in a row on the same side
+const SPECIAL_CHANCE_START := 0.15  # chance of a falling / triangle / rising obstacle...
+const SPECIAL_CHANCE_MAX := 0.45    # ...growing to this
+const SPECIAL_RAMP_METRES := 1500.0
+const GAP_JITTER_MIN := 0.9         # random stretch of the gap between obstacles
+const GAP_JITTER_MAX := 1.25
 
 # ---------------------------------------------------------------------------
 # SPEED
@@ -35,6 +48,15 @@ const GAP_TIME_START := 2.05       # seconds between obstacles at the start...
 const GAP_TIME_END := 1.5          # ...shrinking to this by 800m
 const GAP_TIME_END_DISTANCE := 800.0
 
+# ---------------------------------------------------------------------------
+# GEMS AND CLOSE CALLS
+# ---------------------------------------------------------------------------
+const GEM_POOL := 24
+const GEM_TRAIL_CHANCE := 0.75     # chance that a gap gets a gem trail
+const GEM_TRAIL_COUNT := 4
+const CLOSE_CALL_PX := 30.0        # passing closer than this counts as a close call
+const CLOSE_CALL_BONUS := 2        # bonus score
+
 var state: State = State.MENU
 var running := false
 
@@ -44,18 +66,27 @@ var distance_speed = 5.0
 var obstacle_speed: float = BASE_SPEED
 
 var cycle := 0
-var event_index := 0
-var ground_index := 0
-var ceiling_index := 0
+var introduced := {}
 var last_was_overhead := false
+var last_special := false
+var same_side_run := 0
 
 var ground_heights: Array[float] = [420.0, 560.0, 700.0, 480.0, 640.0]
 var ceiling_heights: Array[float] = [440.0, 600.0, 720.0, 500.0, 660.0]
+var ground_bag: Array[float] = []
+var ceiling_bag: Array[float] = []
 
 var obstacles: Array = []
+var gems: Array = []
+
+var gems_run := 0
+var close_calls := 0
+var gem_streak := 0
+var last_gem_msec := -10000
 
 var best_score := 0
 var best_distance := 0
+var total_gems := 0
 var sound_on := true
 
 var music_player: AudioStreamPlayer
@@ -63,6 +94,8 @@ var sfx_point: AudioStreamPlayer
 var sfx_hit: AudioStreamPlayer
 var sfx_click: AudioStreamPlayer
 var sfx_logo: AudioStreamPlayer
+var sfx_gem: AudioStreamPlayer
+var sfx_close: AudioStreamPlayer
 
 @onready var ui = $CanvasLayer
 @onready var player = $Player
@@ -73,6 +106,7 @@ var sfx_logo: AudioStreamPlayer
 func _ready() -> void:
 	randomize()
 	obstacles = [$Obstacle, $Obstacle2, $OverheadObstacle]
+	_make_gems()
 	_load_save()
 	_setup_audio()
 
@@ -115,9 +149,16 @@ func _process(delta: float) -> void:
 		if not o.active:
 			continue
 		o.position.x -= obstacle_speed * delta
+		_check_close_call(o)
 		if o.position.x < -120.0:
 			increase_score()
 			_place_at_back(o)
+
+	for g in gems:
+		if g.active:
+			g.position.x -= obstacle_speed * delta
+			if g.position.x < -60.0:
+				g.deactivate()
 
 
 # ---------------------------------------------------------------------------
@@ -128,7 +169,7 @@ func go_to_menu() -> void:
 	state = State.MENU
 	running = false
 	_reset_world()
-	ui.show_menu(best_score, best_distance, sound_on)
+	ui.show_menu(best_score, best_distance, total_gems, sound_on)
 
 
 func start_game() -> void:
@@ -174,7 +215,7 @@ func on_player_hit() -> void:
 		best_distance = final_distance
 	_write_save()
 
-	ui.show_game_over(total_score, final_distance, best_score, new_best)
+	ui.show_game_over(total_score, final_distance, best_score, new_best, gems_run, total_gems, close_calls)
 
 
 func _reset_world() -> void:
@@ -182,14 +223,22 @@ func _reset_world() -> void:
 	distance = 1.0
 	obstacle_speed = BASE_SPEED
 	cycle = 0
-	event_index = 0
-	ground_index = 0
-	ceiling_index = 0
+	introduced.clear()
 	last_was_overhead = false
+	last_special = false
+	same_side_run = 0
+	ground_bag.clear()
+	ceiling_bag.clear()
+	gems_run = 0
+	close_calls = 0
+	gem_streak = 0
 	score_label.text = "Score:0"
 	distance_label.text = "Distance:0m"
+	ui.set_gems(0)
 	player.reset()
 
+	for g in gems:
+		g.deactivate()
 	for o in obstacles:
 		o.deactivate()
 	for o in obstacles:
@@ -198,9 +247,13 @@ func _reset_world() -> void:
 
 
 func increase_score() -> void:
-	total_score += 1
-	score_label.text = "Score:" + str(total_score)
+	_add_score(1)
 	_play(sfx_point)
+
+
+func _add_score(amount: int) -> void:
+	total_score += amount
+	score_label.text = "Score:" + str(total_score)
 
 
 # ---------------------------------------------------------------------------
@@ -212,64 +265,205 @@ func _gap_time() -> float:
 
 
 func _start_new_cycle() -> void:
-	# Pattern resets, speed goes up (see CYCLE_SPEED_BONUS), distance keeps counting.
+	# Speed goes up (see CYCLE_SPEED_BONUS), heights are reshuffled,
+	# and the distance keeps counting.
 	cycle += 1
-	event_index = 0
-	ground_index = 0
-	ceiling_index = 0
+	ground_bag.clear()
+	ceiling_bag.clear()
 
 
-# Sends an obstacle to the back of the line, one gap behind the right-most one,
-# and decides what kind of obstacle it becomes.
+# Picks what the next obstacle will be:
+# "ground", "overhead", "fall", "triangle" or "rise".
+func _choose_type(eff: float) -> String:
+	# A newly unlocked type always shows up right away, once.
+	for t in INTRO_ORDER:
+		if eff >= UNLOCK[t] and not introduced.has(t):
+			if t != "overhead" and last_special:
+				break   # wait one obstacle so two special ones never come back to back
+			introduced[t] = true
+			return t
+
+	# Which side? Usually the opposite one, never too many in a row.
+	var overhead := false
+	if eff >= UNLOCK["overhead"]:
+		var switch_side: bool = randf() < SWITCH_SIDE_CHANCE or same_side_run >= MAX_SAME_SIDE
+		overhead = (not last_was_overhead) if switch_side else last_was_overhead
+
+	# Sometimes a special one (never two in a row).
+	if not last_special and eff >= UNLOCK["fall"]:
+		var ramp: float = (eff - UNLOCK["fall"]) / SPECIAL_RAMP_METRES
+		var chance := clampf(
+			SPECIAL_CHANCE_START + ramp * (SPECIAL_CHANCE_MAX - SPECIAL_CHANCE_START),
+			SPECIAL_CHANCE_START,
+			SPECIAL_CHANCE_MAX
+		)
+		if randf() < chance:
+			var options: Array[String] = []
+			if overhead:
+				options.append("fall")
+			else:
+				if eff >= UNLOCK["triangle"]:
+					options.append("triangle")
+				if eff >= UNLOCK["rise"]:
+					options.append("rise")
+			if not options.is_empty():
+				return options[randi() % options.size()]
+
+	return "overhead" if overhead else "ground"
+
+
+# Sends an obstacle to the back of the line, a (slightly random) gap behind
+# the right-most one, and decides what kind of obstacle it becomes.
 func _place_at_back(o) -> void:
 	var rightmost: float = 0.0
+	var prev = null
 	for other in obstacles:
-		if other != o and other.active:
-			rightmost = maxf(rightmost, other.position.x)
-	o.position.x = maxf(rightmost + obstacle_speed * _gap_time(), SCREEN_W + 100.0)
+		if other != o and other.active and other.position.x >= rightmost:
+			rightmost = other.position.x
+			prev = other
+
+	var gap_px: float = obstacle_speed * _gap_time() * randf_range(GAP_JITTER_MIN, GAP_JITTER_MAX)
+	o.position.x = maxf(rightmost + gap_px, SCREEN_W + 100.0)
 
 	# The distance the player will have reached when this obstacle arrives.
 	var eff: float = distance + (o.position.x - PLAYER_X) / maxf(obstacle_speed, 1.0) * distance_speed
-	var in_cycle: float = eff - cycle * CYCLE_LENGTH
 
-	var special := ""
-	if event_index < EVENTS.size() and in_cycle >= EVENTS[event_index][0]:
-		special = EVENTS[event_index][1]
-		event_index += 1
+	var type := _choose_type(eff)
+	var triangle := type == "triangle"
+	var overhead := type == "overhead" or type == "fall"
+	var animated := type == "fall" or type == "rise"
 
-	var triangle := false
-	var overhead := false
-	var animated := false
-	match special:
-		"fall":
-			overhead = true
-			animated = true
-		"triangle":
-			triangle = true
-		"rise":
-			animated = true
-		_:
-			overhead = eff >= OVERHEAD_START and not last_was_overhead
+	if overhead == last_was_overhead:
+		same_side_run += 1
+	else:
+		same_side_run = 1
 	last_was_overhead = overhead
+	last_special = type == "fall" or type == "triangle" or type == "rise"
 
 	var height: float
 	if triangle:
-		height = TRIANGLE_HEIGHT
+		height = randf_range(560.0, 680.0)
 	elif overhead:
-		height = _pick_height(ceiling_heights, ceiling_index, eff)
-		ceiling_index += 1
+		height = _draw_height(ceiling_heights, ceiling_bag, eff)
 	else:
-		height = _pick_height(ground_heights, ground_index, eff)
-		ground_index += 1
+		height = _draw_height(ground_heights, ground_bag, eff)
 
 	o.configure(triangle, overhead, height, animated)
 
+	if prev != null and randf() < GEM_TRAIL_CHANCE:
+		_spawn_gem_trail(prev, o)
 
-func _pick_height(heights: Array[float], index: int, eff: float) -> float:
-	var h: float = heights[index % heights.size()]
+
+# Heights come out of a shuffled "bag", so every height is used before any
+# repeats, but in a different order each time.
+func _draw_height(list: Array[float], bag: Array[float], eff: float) -> float:
+	if bag.is_empty():
+		bag.assign(list)
+		bag.shuffle()
+	var h: float = bag.pop_back()
+	var jitter := 35.0
 	if eff >= RANDOM_START or cycle >= RANDOM_CYCLE:
-		h = clampf(h + randf_range(-70.0, 70.0), 360.0, 740.0)
-	return h
+		jitter = 70.0
+	return clampf(h + randf_range(-jitter, jitter), 360.0, 740.0)
+
+
+# ---------------------------------------------------------------------------
+# GEMS
+# ---------------------------------------------------------------------------
+func _make_gems() -> void:
+	for i in GEM_POOL:
+		var g = GemScript.new()
+		add_child(g)
+		g.body_entered.connect(_on_gem_touched.bind(g))
+		gems.append(g)
+
+
+# Middle of the safe lane next to an obstacle.
+func _lane_center(o) -> float:
+	var h: float = o.full_height
+	if o.from_ceiling:
+		return (h + PLAYER_RADIUS + 20.0 + 1240.0) / 2.0
+	return (40.0 + (1280.0 - h) - PLAYER_RADIUS - 20.0) / 2.0
+
+
+# A short trail of gems in the gap between two obstacles, following the path
+# the player has to fly anyway.
+func _spawn_gem_trail(prev, o) -> void:
+	var y0 := _lane_center(prev)
+	var y1 := _lane_center(o)
+	var dy := clampf(y1 - y0, -240.0, 240.0)
+	var span: float = o.position.x - prev.position.x
+	for i in GEM_TRAIL_COUNT:
+		var g = _free_gem()
+		if g == null:
+			return
+		var f := float(i) / float(GEM_TRAIL_COUNT - 1)
+		g.place(prev.position.x + span * (0.3 + 0.4 * f), y0 + dy * f)
+
+
+func _free_gem():
+	for g in gems:
+		if not g.active:
+			return g
+	return null
+
+
+func _on_gem_touched(_body: Node2D, g) -> void:
+	if not running or not g.active:
+		return
+	g.deactivate()
+	gems_run += 1
+	total_gems += 1
+	ui.set_gems(gems_run)
+
+	# Quick pick-ups in a row make the sound climb.
+	var now := Time.get_ticks_msec()
+	if now - last_gem_msec < 700:
+		gem_streak += 1
+	else:
+		gem_streak = 0
+	last_gem_msec = now
+	if sfx_gem != null:
+		sfx_gem.pitch_scale = minf(1.0 + 0.07 * gem_streak, 1.8)
+	_play(sfx_gem)
+
+
+# ---------------------------------------------------------------------------
+# CLOSE CALLS
+# ---------------------------------------------------------------------------
+func _check_close_call(o) -> void:
+	if o.close_checked:
+		return
+	var c: float = o.clearance_to(player.position, PLAYER_RADIUS)
+	if c != INF:
+		o.was_overlapping = true
+		o.min_clear = minf(o.min_clear, c)
+	elif o.was_overlapping:
+		o.close_checked = true
+		if o.min_clear >= 0.0 and o.min_clear <= CLOSE_CALL_PX:
+			close_calls += 1
+			_add_score(CLOSE_CALL_BONUS)
+			_play(sfx_close)
+			_popup("CLOSE CALL! +%d" % CLOSE_CALL_BONUS, player.position, Color(0.99, 0.90, 0.54))
+
+
+func _popup(text: String, pos: Vector2, color: Color) -> void:
+	var label := Label.new()
+	label.text = text
+	label.size = Vector2(340.0, 44.0)
+	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	label.add_theme_font_size_override("font_size", 34)
+	label.add_theme_color_override("font_color", color)
+	label.add_theme_color_override("font_outline_color", Color(0.0, 0.0, 0.0, 0.8))
+	label.add_theme_constant_override("outline_size", 8)
+	label.z_index = 20
+	add_child(label)
+	label.position = pos + Vector2(-170.0, -90.0)
+
+	var tween := create_tween().set_parallel(true)
+	tween.tween_property(label, "position:y", label.position.y - 60.0, 0.9)
+	tween.tween_property(label, "modulate:a", 0.0, 0.5).set_delay(0.4)
+	tween.chain().tween_callback(label.queue_free)
 
 
 # ---------------------------------------------------------------------------
@@ -328,6 +522,7 @@ func _load_save() -> void:
 	if cfg.load(SAVE_PATH) == OK:
 		best_score = int(cfg.get_value("best", "score", 0))
 		best_distance = int(cfg.get_value("best", "distance", 0))
+		total_gems = int(cfg.get_value("wallet", "gems", 0))
 		sound_on = bool(cfg.get_value("settings", "sound", true))
 
 
@@ -335,6 +530,7 @@ func _write_save() -> void:
 	var cfg := ConfigFile.new()
 	cfg.set_value("best", "score", best_score)
 	cfg.set_value("best", "distance", best_distance)
+	cfg.set_value("wallet", "gems", total_gems)
 	cfg.set_value("settings", "sound", sound_on)
 	cfg.save(SAVE_PATH)
 
@@ -349,6 +545,9 @@ func _setup_audio() -> void:
 	sfx_hit = _make_player("res://audio/hit.wav", -4.0, true)
 	sfx_click = _make_player("res://audio/click.wav", -6.0, true)
 	sfx_logo = _make_player("res://audio/logo.wav", -6.0, true)
+	sfx_gem = _make_player("res://audio/gem.wav", -9.0, true)
+	sfx_gem.max_polyphony = 4
+	sfx_close = _make_player("res://audio/close.wav", -5.0, true)
 	AudioServer.set_bus_mute(0, not sound_on)
 
 

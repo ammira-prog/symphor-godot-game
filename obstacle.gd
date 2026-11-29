@@ -27,6 +27,11 @@ var triggered := true
 var full_height := 400.0
 var grow := 1.0
 
+# Used by main.gd to spot close calls.
+var min_clear := INF
+var was_overlapping := false
+var close_checked := false
+
 var ghost: Polygon2D
 
 @onready var polygon: Polygon2D = $Polygon2D
@@ -46,6 +51,9 @@ func configure(triangle: bool, overhead: bool, height: float, animate: bool) -> 
 	from_ceiling = overhead
 	animated = animate
 	full_height = height
+	min_clear = INF
+	was_overlapping = false
+	close_checked = false
 	position.y = CEILING_Y if overhead else FLOOR_Y
 
 	# Every obstacle gets its own fresh shape, so resizing one never changes another.
@@ -108,6 +116,25 @@ func _apply(h: float) -> void:
 			collision_shape.position = Vector2(0.0, h / 2.0)
 		else:
 			collision_shape.position = Vector2(0.0, -h / 2.0)
+
+
+# Vertical gap between the player's circle and this obstacle while the two
+# overlap sideways. Returns INF when they do not overlap sideways (or when
+# the obstacle has not dropped / risen yet).
+func clearance_to(player_pos: Vector2, radius: float) -> float:
+	if not triggered:
+		return INF
+	var half_w := (TRIANGLE_WIDTH if is_triangle else obstacle_width) / 2.0
+	var dx := absf(position.x - player_pos.x)
+	if dx > half_w + radius:
+		return INF
+	var h := full_height * grow
+	if is_triangle:
+		var surface := h * clampf(1.0 - dx / half_w, 0.0, 1.0)
+		return (FLOOR_Y - surface) - (player_pos.y + radius)
+	if from_ceiling:
+		return (player_pos.y - radius) - (CEILING_Y + h)
+	return (FLOOR_Y - h) - (player_pos.y + radius)
 
 
 func _process(delta: float) -> void:
