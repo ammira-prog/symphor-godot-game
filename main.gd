@@ -3,10 +3,11 @@ extends Node2D
 enum State { MENU, PLAYING, PAUSED, GAME_OVER }
 
 const GemScript := preload("res://gem.gd")
+const Art := preload("res://art.gd")
 
 const SCREEN_W := 720.0
+const SCREEN_H := 1280.0
 const PLAYER_X := 150.0
-const PLAYER_RADIUS := 26.0
 const SAVE_PATH := "user://symphor_save.cfg"
 
 # ---------------------------------------------------------------------------
@@ -105,6 +106,7 @@ var sfx_close: AudioStreamPlayer
 
 func _ready() -> void:
 	randomize()
+	_add_background()
 	obstacles = [$Obstacle, $Obstacle2, $OverheadObstacle]
 	_make_gems()
 	_load_save()
@@ -159,6 +161,22 @@ func _process(delta: float) -> void:
 			g.position.x -= obstacle_speed * delta
 			if g.position.x < -60.0:
 				g.deactivate()
+
+
+# Optional artwork: art/background.png covers the whole screen.
+func _add_background() -> void:
+	var tex := Art.load_texture("background")
+	if tex == null:
+		return
+	var bg := TextureRect.new()
+	bg.texture = tex
+	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bg.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	bg.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	bg.size = Vector2(SCREEN_W, SCREEN_H)
+	bg.z_index = -100
+	add_child(bg)
+	move_child(bg, 0)
 
 
 # ---------------------------------------------------------------------------
@@ -382,8 +400,8 @@ func _make_gems() -> void:
 func _lane_center(o) -> float:
 	var h: float = o.full_height
 	if o.from_ceiling:
-		return (h + PLAYER_RADIUS + 20.0 + 1240.0) / 2.0
-	return (40.0 + (1280.0 - h) - PLAYER_RADIUS - 20.0) / 2.0
+		return (h + Art.PLAYER_HITBOX_RADIUS + 20.0 + 1240.0) / 2.0
+	return (40.0 + (1280.0 - h) - Art.PLAYER_HITBOX_RADIUS - 20.0) / 2.0
 
 
 # A short trail of gems in the gap between two obstacles, following the path
@@ -434,7 +452,7 @@ func _on_gem_touched(_body: Node2D, g) -> void:
 func _check_close_call(o) -> void:
 	if o.close_checked:
 		return
-	var c: float = o.clearance_to(player.position, PLAYER_RADIUS)
+	var c: float = o.clearance_to(player.position, Art.PLAYER_HITBOX_RADIUS)
 	if c != INF:
 		o.was_overlapping = true
 		o.min_clear = minf(o.min_clear, c)
@@ -539,25 +557,29 @@ func _write_save() -> void:
 # AUDIO  (the game still runs if a sound file is missing)
 # ---------------------------------------------------------------------------
 func _setup_audio() -> void:
-	music_player = _make_player("res://audio/music.wav", -12.0, false)
+	music_player = _make_player("res://audio/music", -12.0, false)
 	music_player.finished.connect(music_player.play)
-	sfx_point = _make_player("res://audio/point.wav", -8.0, true)
-	sfx_hit = _make_player("res://audio/hit.wav", -4.0, true)
-	sfx_click = _make_player("res://audio/click.wav", -6.0, true)
-	sfx_logo = _make_player("res://audio/logo.wav", -6.0, true)
-	sfx_gem = _make_player("res://audio/gem.wav", -9.0, true)
+	sfx_point = _make_player("res://audio/point", -8.0, true)
+	sfx_hit = _make_player("res://audio/hit", -4.0, true)
+	sfx_click = _make_player("res://audio/click", -6.0, true)
+	sfx_logo = _make_player("res://audio/logo", -6.0, true)
+	sfx_gem = _make_player("res://audio/gem", -9.0, true)
 	sfx_gem.max_polyphony = 4
-	sfx_close = _make_player("res://audio/close.wav", -5.0, true)
+	sfx_close = _make_player("res://audio/close", -5.0, true)
 	AudioServer.set_bus_mute(0, not sound_on)
 
 
-func _make_player(path: String, volume_db: float, always_on: bool) -> AudioStreamPlayer:
+# base_path has no file ending: audio/<name>.wav, .ogg or .mp3 are all accepted.
+func _make_player(base_path: String, volume_db: float, always_on: bool) -> AudioStreamPlayer:
 	var p := AudioStreamPlayer.new()
 	p.volume_db = volume_db
 	if always_on:
 		p.process_mode = Node.PROCESS_MODE_ALWAYS
-	if ResourceLoader.exists(path):
-		p.stream = load(path)
+	for ext in ["wav", "ogg", "mp3"]:
+		var path: String = base_path + "." + ext
+		if ResourceLoader.exists(path):
+			p.stream = load(path)
+			break
 	add_child(p)
 	return p
 

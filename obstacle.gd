@@ -11,6 +11,8 @@ extends Area2D
 #     drops from the ceiling (falling) or shoots up from the floor (rising)
 #     when it gets close to the player.
 
+const Art := preload("res://art.gd")
+
 const FLOOR_Y := 1280.0
 const CEILING_Y := 0.0
 const TRIGGER_X := 520.0        # animated obstacles spring up when they reach this X
@@ -34,6 +36,12 @@ var close_checked := false
 
 var ghost: Polygon2D
 
+# Optional artwork (art/obstacle_ground.png, obstacle_ceiling.png, obstacle_triangle.png)
+var art_rect: TextureRect
+var ground_tex: Texture2D
+var ceiling_tex: Texture2D
+var triangle_tex: Texture2D
+
 @onready var polygon: Polygon2D = $Polygon2D
 @onready var collision_shape: CollisionShape2D = $CollisionShape2D
 
@@ -44,6 +52,16 @@ func _ready() -> void:
 	ghost.color = Color(polygon.color.r, polygon.color.g, polygon.color.b, 0.28)
 	add_child(ghost)
 	ghost.hide()
+
+	# Artwork is optional. It is a child of the shape, so it shows and hides with it.
+	ground_tex = Art.load_texture("obstacle_ground")
+	ceiling_tex = Art.load_texture("obstacle_ceiling")
+	triangle_tex = Art.load_texture("obstacle_triangle")
+	art_rect = TextureRect.new()
+	art_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	art_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	polygon.add_child(art_rect)
+	art_rect.hide()
 
 
 func configure(triangle: bool, overhead: bool, height: float, animate: bool) -> void:
@@ -103,8 +121,42 @@ func _outline(h: float) -> PackedVector2Array:
 	])
 
 
+# Which picture (if any) fits this obstacle.
+func _pick_art() -> Texture2D:
+	if is_triangle:
+		return triangle_tex
+	if from_ceiling:
+		return ceiling_tex if ceiling_tex != null else ground_tex
+	return ground_tex
+
+
+# Shows the artwork stretched (or tiled) over the obstacle, or falls back to the plain shape.
+func _update_art(h: float) -> void:
+	var tex := _pick_art()
+	if tex == null:
+		polygon.self_modulate = Color.WHITE
+		art_rect.hide()
+		return
+	polygon.self_modulate = Color(1.0, 1.0, 1.0, 0.0)
+	art_rect.texture = tex
+	# With no separate ceiling picture, the ground picture is flipped upside down.
+	art_rect.flip_v = from_ceiling and ceiling_tex == null
+	if Art.OBSTACLE_TILE:
+		art_rect.stretch_mode = TextureRect.STRETCH_TILE
+	else:
+		art_rect.stretch_mode = TextureRect.STRETCH_SCALE
+	var w := TRIANGLE_WIDTH if is_triangle else obstacle_width
+	art_rect.size = Vector2(w, h)
+	if from_ceiling:
+		art_rect.position = Vector2(-w / 2.0, 0.0)
+	else:
+		art_rect.position = Vector2(-w / 2.0, -h)
+	art_rect.show()
+
+
 func _apply(h: float) -> void:
 	polygon.polygon = _outline(h)
+	_update_art(h)
 	if is_triangle:
 		var tri := collision_shape.shape as ConvexPolygonShape2D
 		tri.points = _outline(h)

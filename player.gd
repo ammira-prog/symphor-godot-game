@@ -1,8 +1,10 @@
 extends CharacterBody2D
 
+const Art := preload("res://art.gd")
+
 @export var vertical_speed: float = 500.0   # keyboard speed (PC testing)
-@export var follow_speed: float = 25.0      # how tightly the diamond follows a finger
-@export var min_y: float = 40.0             # top limit (diamond is 40px from centre to tip)
+@export var follow_speed: float = 25.0      # how tightly the player follows a finger
+@export var min_y: float = 40.0             # top limit
 @export var max_y: float = 1240.0           # bottom limit
 
 const START_POSITION := Vector2(150.0, 640.0)
@@ -11,6 +13,25 @@ var game_over = false
 var enabled = false      # main.gd turns this on while a run is in progress
 var touching = false
 var target_y = 640.0
+
+@onready var sprite: Sprite2D = $Sprite2D
+@onready var hitbox: CollisionShape2D = $CollisionShape2D
+@onready var placeholder: Polygon2D = $Polygon2D
+
+
+func _ready() -> void:
+	# Hitbox size comes from art.gd so it can be tuned in one place.
+	var circle := CircleShape2D.new()
+	circle.radius = Art.PLAYER_HITBOX_RADIUS
+	hitbox.shape = circle
+
+	# Use the artwork if art/player.png exists, otherwise keep the diamond.
+	var tex := Art.load_texture("player")
+	if tex != null:
+		placeholder.hide()
+		sprite.texture = tex
+		var biggest := maxf(float(tex.get_width()), float(tex.get_height()))
+		sprite.scale = Vector2.ONE * (Art.PLAYER_ART_SIZE / biggest)
 
 
 func reset() -> void:
