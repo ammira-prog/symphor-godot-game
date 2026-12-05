@@ -56,6 +56,7 @@ The sounds live in **`audio/`**. To change one, replace the file with the same n
 | `obstacle.gd` | One obstacle (rectangle, triangle, falling, rising). |
 | `player.gd` | The player and the touch / keyboard controls. |
 | `gem.gd` | One collectible gem. |
+| `powerup.gd` | The power-up pickup (shield, magnet, slow-mo). Optional art: `powerup_shield.png`, `powerup_magnet.png`, `powerup_slow.png` (about 256 x 256, transparent). |
 | `ui.gd` | Start screen, pause, game over and the logo intro. |
 | `art.gd` | Artwork sizes and hitbox settings. |
 | `logo/` | The publisher logo used by the intro. Please leave as is. |

@@ -41,6 +41,7 @@ var over_best_label: Label
 var over_gems_label: Label
 var over_close_label: Label
 var gem_label: Label
+var powerup_label: Label
 
 var splash_root: Control
 var splash_tween: Tween
@@ -237,7 +238,13 @@ func set_gems(count: int) -> void:
 	gem_label.text = "Gems:" + str(count)
 
 
+func set_powerups(text: String) -> void:
+	if powerup_label.text != text:
+		powerup_label.text = text
+
+
 func _set_hud_visible(shown: bool) -> void:
+	powerup_label.visible = shown
 	score_label.visible = shown
 	distance_label.visible = shown
 	gem_label.visible = shown
@@ -261,6 +268,14 @@ func _build_hud() -> void:
 	gem_label.add_theme_color_override("font_color", Color(0.45, 0.92, 1.0))
 	add_child(gem_label)
 	gem_label.position = Vector2(24.0, 66.0)
+
+	powerup_label = Label.new()
+	powerup_label.add_theme_font_size_override("font_size", 28)
+	powerup_label.add_theme_color_override("font_color", Color(0.78, 0.7, 1.0))
+	powerup_label.add_theme_color_override("font_outline_color", Color(0.0, 0.0, 0.0, 0.7))
+	powerup_label.add_theme_constant_override("outline_size", 6)
+	add_child(powerup_label)
+	powerup_label.position = Vector2(24.0, 108.0)
 
 	pause_button = Button.new()
 	pause_button.text = "II"

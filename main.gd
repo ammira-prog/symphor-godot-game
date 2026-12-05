@@ -3,6 +3,7 @@ extends Node2D
 enum State { MENU, PLAYING, PAUSED, GAME_OVER }
 
 const GemScript := preload("res://gem.gd")
+const PowerupScript := preload("res://powerup.gd")
 const Art := preload("res://art.gd")
 
 const SCREEN_W := 720.0
@@ -53,10 +54,30 @@ const GAP_TIME_END_DISTANCE := 800.0
 # GEMS AND CLOSE CALLS
 # ---------------------------------------------------------------------------
 const GEM_POOL := 24
-const GEM_TRAIL_CHANCE := 0.75     # chance that a gap gets a gem trail
-const GEM_TRAIL_COUNT := 4
+# Gems no longer always show the safe path. Each gap gets one pattern:
+#   none    - no gems
+#   safe    - a trail along the safe lane (the old behaviour)
+#   decoy   - a trail leaning towards the obstacle's side: tempting, but risky
+#   scatter - a wandering trail that has nothing to do with the obstacles
+const GEM_PATTERN_WEIGHTS := {"none": 0.28, "safe": 0.20, "decoy": 0.22, "scatter": 0.30}
+const GEM_COUNT_MIN := 3
+const GEM_COUNT_MAX := 5
 const CLOSE_CALL_PX := 30.0        # passing closer than this counts as a close call
 const CLOSE_CALL_BONUS := 2        # bonus score
+
+# ---------------------------------------------------------------------------
+# POWER-UPS
+# ---------------------------------------------------------------------------
+const POWERUP_MIN_DISTANCE := 120.0    # none before this distance (m)
+const POWERUP_COOLDOWN_M := 150.0      # at least this far apart (m)
+const POWERUP_CHANCE := 0.14           # chance per gap once the cooldown is over
+const SLOW_UNLOCK := 300.0             # slow-mo only appears from here (m)
+const MAGNET_TIME := 8.0               # seconds
+const MAGNET_RADIUS := 320.0           # gems this close get pulled in
+const MAGNET_PULL := 800.0             # pull speed, pixels per second
+const SLOW_TIME := 5.0                 # seconds
+const SLOW_FACTOR := 0.6               # obstacles move at 60% speed
+const SHIELD_GRACE := 1.2              # seconds of safety after the shield breaks
 
 var state: State = State.MENU
 var running := false
@@ -79,6 +100,14 @@ var ceiling_bag: Array[float] = []
 
 var obstacles: Array = []
 var gems: Array = []
+var powerup
+
+var has_shield := false
+var magnet_time := 0.0
+var slow_time := 0.0
+var speed_mult := 1.0
+var invulnerable_time := 0.0
+var last_powerup_eff := -1000.0
 
 var gems_run := 0
 var close_calls := 0
@@ -97,6 +126,8 @@ var sfx_click: AudioStreamPlayer
 var sfx_logo: AudioStreamPlayer
 var sfx_gem: AudioStreamPlayer
 var sfx_close: AudioStreamPlayer
+var sfx_power: AudioStreamPlayer
+var sfx_shield: AudioStreamPlayer
 
 @onready var ui = $CanvasLayer
 @onready var player = $Player
@@ -109,6 +140,7 @@ func _ready() -> void:
 	_add_background()
 	obstacles = [$Obstacle, $Obstacle2, $OverheadObstacle]
 	_make_gems()
+	_make_powerup()
 	_load_save()
 	_setup_audio()
 
@@ -136,6 +168,8 @@ func _process(delta: float) -> void:
 	if not running:
 		return
 
+	_update_effects(delta)
+
 	distance += distance_speed * delta
 	distance_label.text = "Distance:" + str(int(distance)) + "m"
 
@@ -147,10 +181,12 @@ func _process(delta: float) -> void:
 	if distance >= (cycle + 1) * CYCLE_LENGTH:
 		_start_new_cycle()
 
+	var move: float = obstacle_speed * speed_mult * delta
+
 	for o in obstacles:
 		if not o.active:
 			continue
-		o.position.x -= obstacle_speed * delta
+		o.position.x -= move
 		_check_close_call(o)
 		if o.position.x < -120.0:
 			increase_score()
@@ -158,9 +194,19 @@ func _process(delta: float) -> void:
 
 	for g in gems:
 		if g.active:
-			g.position.x -= obstacle_speed * delta
+			g.position.x -= move
+			if magnet_time > 0.0:
+				var to_player: Vector2 = player.position - g.position
+				var d: float = to_player.length()
+				if d < MAGNET_RADIUS and d > 1.0:
+					g.position += to_player / d * minf(MAGNET_PULL * delta, d)
 			if g.position.x < -60.0:
 				g.deactivate()
+
+	if powerup.active:
+		powerup.position.x -= move
+		if powerup.position.x < -80.0:
+			powerup.deactivate()
 
 
 # Optional artwork: art/background.png covers the whole screen.
@@ -217,6 +263,23 @@ func resume_game() -> void:
 	ui.show_playing()
 
 
+# Called by the player first. Returns true if the hit was soaked up.
+func absorb_hit() -> bool:
+	if state != State.PLAYING:
+		return false
+	if invulnerable_time > 0.0:
+		return true
+	if has_shield:
+		has_shield = false
+		invulnerable_time = SHIELD_GRACE
+		player.set_shield(false)
+		player.blink(SHIELD_GRACE)
+		_play(sfx_shield)
+		_popup("SHIELD!", player.position, Color(0.55, 0.8, 1.0))
+		return true
+	return false
+
+
 # Called by the player when it touches an obstacle.
 func on_player_hit() -> void:
 	if state != State.PLAYING:
@@ -250,6 +313,13 @@ func _reset_world() -> void:
 	gems_run = 0
 	close_calls = 0
 	gem_streak = 0
+	has_shield = false
+	magnet_time = 0.0
+	slow_time = 0.0
+	speed_mult = 1.0
+	invulnerable_time = 0.0
+	last_powerup_eff = -1000.0
+	ui.set_powerups("")
 	score_label.text = "Score:0"
 	distance_label.text = "Distance:0m"
 	ui.set_gems(0)
@@ -257,6 +327,7 @@ func _reset_world() -> void:
 
 	for g in gems:
 		g.deactivate()
+	powerup.deactivate()
 	for o in obstacles:
 		o.deactivate()
 	for o in obstacles:
@@ -368,8 +439,9 @@ func _place_at_back(o) -> void:
 
 	o.configure(triangle, overhead, height, animated)
 
-	if prev != null and randf() < GEM_TRAIL_CHANCE:
-		_spawn_gem_trail(prev, o)
+	if prev != null:
+		if not _maybe_spawn_powerup(prev, o, eff):
+			_spawn_gems(prev, o)
 
 
 # Heights come out of a shuffled "bag", so every height is used before any
@@ -396,27 +468,144 @@ func _make_gems() -> void:
 		gems.append(g)
 
 
+# The safe lane next to an obstacle: x = highest y, y = lowest y the player's
+# centre can be at and still clear it comfortably.
+func _lane_bounds(o) -> Vector2:
+	var h: float = o.full_height
+	var r: float = Art.PLAYER_HITBOX_RADIUS + 20.0
+	if o.from_ceiling:
+		return Vector2(h + r, 1240.0)
+	return Vector2(40.0, 1280.0 - h - r)
+
+
 # Middle of the safe lane next to an obstacle.
 func _lane_center(o) -> float:
-	var h: float = o.full_height
-	if o.from_ceiling:
-		return (h + Art.PLAYER_HITBOX_RADIUS + 20.0 + 1240.0) / 2.0
-	return (40.0 + (1280.0 - h) - Art.PLAYER_HITBOX_RADIUS - 20.0) / 2.0
+	var b := _lane_bounds(o)
+	return (b.x + b.y) / 2.0
 
 
-# A short trail of gems in the gap between two obstacles, following the path
-# the player has to fly anyway.
-func _spawn_gem_trail(prev, o) -> void:
-	var y0 := _lane_center(prev)
-	var y1 := _lane_center(o)
-	var dy := clampf(y1 - y0, -240.0, 240.0)
+func _pick_gem_pattern() -> String:
+	var r := randf()
+	var acc := 0.0
+	for k in GEM_PATTERN_WEIGHTS:
+		var w: float = GEM_PATTERN_WEIGHTS[k]
+		acc += w
+		if r < acc:
+			return str(k)
+	return "none"
+
+
+# Gems between two obstacles. The pattern is random, so the gems can't be
+# trusted to show where the next gap is.
+func _spawn_gems(prev, o) -> void:
+	var pattern := _pick_gem_pattern()
+	if pattern == "none":
+		return
+	var count := randi_range(GEM_COUNT_MIN, GEM_COUNT_MAX)
 	var span: float = o.position.x - prev.position.x
-	for i in GEM_TRAIL_COUNT:
+	var y0 := _lane_center(prev)
+	var bounds := _lane_bounds(o)
+	var y1 := _lane_center(o)
+
+	var ys: Array[float] = []
+	match pattern:
+		"safe":
+			var dy := clampf(y1 - y0, -240.0, 240.0)
+			for i in count:
+				ys.append(y0 + dy * float(i) / float(count - 1))
+		"decoy":
+			# Leans towards the dangerous edge of the next obstacle's lane.
+			var edge: float = bounds.y - 10.0 if not o.from_ceiling else bounds.x + 10.0
+			var start := clampf(lerpf(y1, edge, 0.35), 100.0, 1180.0)
+			var end := clampf(edge, 100.0, 1180.0)
+			for i in count:
+				ys.append(lerpf(start, end, float(i) / float(count - 1)))
+		_:
+			# Scatter: a wandering path with gentle steps (easy to follow).
+			var y := randf_range(200.0, 1080.0)
+			for i in count:
+				ys.append(y)
+				y = clampf(y + randf_range(-130.0, 130.0), 120.0, 1160.0)
+
+	for i in count:
 		var g = _free_gem()
 		if g == null:
 			return
-		var f := float(i) / float(GEM_TRAIL_COUNT - 1)
-		g.place(prev.position.x + span * (0.3 + 0.4 * f), y0 + dy * f)
+		var f := float(i) / float(count - 1)
+		g.place(prev.position.x + span * (0.3 + 0.4 * f), ys[i])
+
+
+# ---------------------------------------------------------------------------
+# POWER-UPS
+# ---------------------------------------------------------------------------
+func _make_powerup() -> void:
+	powerup = PowerupScript.new()
+	add_child(powerup)
+	powerup.body_entered.connect(_on_powerup_touched)
+
+
+# Maybe puts a power-up in the gap between two obstacles. Returns true if it
+# did (that gap then gets no gems).
+func _maybe_spawn_powerup(prev, o, eff: float) -> bool:
+	if eff < POWERUP_MIN_DISTANCE or eff - last_powerup_eff < POWERUP_COOLDOWN_M:
+		return false
+	if powerup.active or randf() > POWERUP_CHANCE:
+		return false
+	var options: Array[String] = []
+	if not has_shield:
+		options.append("shield")
+	if magnet_time <= 0.0:
+		options.append("magnet")
+	if slow_time <= 0.0 and eff >= SLOW_UNLOCK:
+		options.append("slow")
+	if options.is_empty():
+		return false
+	last_powerup_eff = eff
+	var y := (_lane_center(prev) + _lane_center(o)) / 2.0
+	powerup.place(options[randi() % options.size()], (prev.position.x + o.position.x) / 2.0, y)
+	return true
+
+
+func _on_powerup_touched(_body: Node2D) -> void:
+	if not running or not powerup.active:
+		return
+	var kind: String = powerup.kind
+	powerup.deactivate()
+	_play(sfx_power)
+	match kind:
+		"shield":
+			has_shield = true
+			player.set_shield(true)
+			_popup("SHIELD", player.position, Color(0.55, 0.8, 1.0))
+		"magnet":
+			magnet_time = MAGNET_TIME
+			player.set_magnet(true)
+			_popup("MAGNET", player.position, Color(1.0, 0.6, 0.45))
+		"slow":
+			slow_time = SLOW_TIME
+			_popup("SLOW-MO", player.position, Color(0.78, 0.62, 1.0))
+
+
+func _update_effects(delta: float) -> void:
+	invulnerable_time = maxf(invulnerable_time - delta, 0.0)
+	if magnet_time > 0.0:
+		magnet_time -= delta
+		if magnet_time <= 0.0:
+			magnet_time = 0.0
+			player.set_magnet(false)
+	if slow_time > 0.0:
+		slow_time = maxf(slow_time - delta, 0.0)
+	var target := SLOW_FACTOR if slow_time > 0.0 else 1.0
+	speed_mult = move_toward(speed_mult, target, 2.5 * delta)
+
+	var parts := PackedStringArray()
+	if has_shield:
+		parts.append("SHIELD")
+	if magnet_time > 0.0:
+		parts.append("MAGNET %d" % ceili(magnet_time))
+	if slow_time > 0.0:
+		parts.append("SLOW %d" % ceili(slow_time))
+	ui.set_powerups("   ".join(parts))
 
 
 func _free_gem():
@@ -566,6 +755,8 @@ func _setup_audio() -> void:
 	sfx_gem = _make_player("res://audio/gem", -9.0, true)
 	sfx_gem.max_polyphony = 4
 	sfx_close = _make_player("res://audio/close", -5.0, true)
+	sfx_power = _make_player("res://audio/powerup", -6.0, true)
+	sfx_shield = _make_player("res://audio/shield_break", -4.0, true)
 	AudioServer.set_bus_mute(0, not sound_on)
 
 

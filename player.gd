@@ -13,6 +13,9 @@ var game_over = false
 var enabled = false      # main.gd turns this on while a run is in progress
 var touching = false
 var target_y = 640.0
+var shield_on := false
+var magnet_on := false
+var blink_time := 0.0
 
 @onready var sprite: Sprite2D = $Sprite2D
 @onready var hitbox: CollisionShape2D = $CollisionShape2D
@@ -41,6 +44,43 @@ func reset() -> void:
 	position = START_POSITION
 	target_y = START_POSITION.y
 	velocity = Vector2.ZERO
+	shield_on = false
+	magnet_on = false
+	blink_time = 0.0
+	modulate.a = 1.0
+	queue_redraw()
+
+
+func set_shield(on: bool) -> void:
+	shield_on = on
+	queue_redraw()
+
+
+func set_magnet(on: bool) -> void:
+	magnet_on = on
+	queue_redraw()
+
+
+# Flickers for a moment (used after the shield absorbs a hit).
+func blink(duration: float) -> void:
+	blink_time = duration
+
+
+func _process(delta: float) -> void:
+	if blink_time > 0.0:
+		blink_time -= delta
+		if blink_time <= 0.0:
+			modulate.a = 1.0
+		else:
+			modulate.a = 0.35 if int(blink_time * 12.0) % 2 == 0 else 1.0
+
+
+func _draw() -> void:
+	if shield_on:
+		draw_circle(Vector2.ZERO, 70.0, Color(0.45, 0.75, 1.0, 0.14))
+		draw_arc(Vector2.ZERO, 70.0, 0.0, TAU, 48, Color(0.55, 0.8, 1.0, 0.95), 5.0)
+	if magnet_on:
+		draw_arc(Vector2.ZERO, 86.0, 0.0, TAU, 48, Color(1.0, 0.55, 0.4, 0.6), 3.0)
 
 
 # Touches on the pause button (top right) must not move the player.
@@ -88,6 +128,8 @@ func _physics_process(delta):
 func _on_obstacle_body_entered(body: Node2D) -> void:
 	if game_over:
 		return
+	# A shield (or the short grace time after one) soaks up the hit.
+	if get_parent().absorb_hit():
+		return
 	game_over = true
-	print("GAME OVER")
 	get_parent().on_player_hit()
