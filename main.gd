@@ -109,6 +109,12 @@ var ceiling_heights: Array[float] = [440.0, 600.0, 720.0, 500.0, 660.0]
 var ground_bag: Array[float] = []
 var ceiling_bag: Array[float] = []
 
+var rng := RandomNumberGenerator.new()
+var daily_mode := false
+var daily_date := ""
+var daily_best := 0
+var daily_best_date := ""
+
 var obstacles: Array = []
 var gems: Array = []
 var powerup
@@ -151,6 +157,7 @@ var sfx_shield: AudioStreamPlayer
 
 func _ready() -> void:
 	randomize()
+	rng.randomize()
 	_add_background()
 	obstacles = [$Obstacle, $Obstacle2, $OverheadObstacle]
 	_make_gems()
@@ -159,7 +166,8 @@ func _ready() -> void:
 	_setup_audio()
 
 	ui.start_pressed.connect(_on_start_pressed)
-	ui.restart_pressed.connect(_on_start_pressed)
+	ui.restart_pressed.connect(_on_restart_pressed)
+	ui.daily_pressed.connect(_on_daily_pressed)
 	ui.menu_pressed.connect(_on_menu_pressed)
 	ui.pause_pressed.connect(_on_pause_pressed)
 	ui.resume_pressed.connect(_on_resume_pressed)
@@ -247,11 +255,17 @@ func go_to_menu() -> void:
 	state = State.MENU
 	running = false
 	_reset_world()
-	ui.show_menu(best_score, best_distance, total_gems, sound_on)
+	ui.show_menu(best_score, best_distance, total_gems, sound_on, _daily_line())
 
 
 func start_game() -> void:
 	get_tree().paused = false
+	if daily_mode:
+		# Same seed all day (UTC date), so every player gets the same course.
+		daily_date = Time.get_date_string_from_system(true)
+		rng.seed = hash(daily_date)
+	else:
+		rng.randomize()
 	_reset_world()
 	state = State.PLAYING
 	running = true
@@ -303,14 +317,35 @@ func on_player_hit() -> void:
 	_play(sfx_hit)
 
 	var final_distance := int(distance)
-	var new_best := total_score > best_score
-	if new_best:
-		best_score = total_score
-	if final_distance > best_distance:
-		best_distance = final_distance
+	var shown_best := best_score
+	var new_best := false
+	if daily_mode:
+		if daily_best_date != daily_date:
+			daily_best_date = daily_date
+			daily_best = 0
+		new_best = total_score > daily_best
+		if new_best:
+			daily_best = total_score
+		shown_best = daily_best
+	else:
+		new_best = total_score > best_score
+		if new_best:
+			best_score = total_score
+		shown_best = best_score
+		if final_distance > best_distance:
+			best_distance = final_distance
 	_write_save()
 
-	ui.show_game_over(total_score, final_distance, best_score, new_best, gems_run, total_gems, close_calls)
+	ui.show_game_over(total_score, final_distance, shown_best, new_best, gems_run, total_gems, close_calls, daily_mode)
+
+
+func _today() -> String:
+	return Time.get_date_string_from_system(true)
+
+
+func _daily_line() -> String:
+	var best := daily_best if daily_best_date == _today() else 0
+	return "Daily best: %d" % best
 
 
 func _reset_world() -> void:
@@ -378,7 +413,7 @@ func _advance_phase() -> void:
 	if phase_left > 0:
 		return
 	if phase == "normal":
-		phase = "storm" if randf() < 0.5 else "breather"
+		phase = "storm" if rng.randf() < 0.5 else "breather"
 		phase_left = SPECIAL_RUN
 		if state == State.PLAYING:
 			if phase == "storm":
@@ -412,7 +447,7 @@ func _choose_type(eff: float) -> String:
 	# Which side? Usually the opposite one, never too many in a row.
 	var overhead := false
 	if eff >= UNLOCK["overhead"]:
-		var switch_side: bool = randf() < SWITCH_SIDE_CHANCE or same_side_run >= MAX_SAME_SIDE
+		var switch_side: bool = rng.randf() < SWITCH_SIDE_CHANCE or same_side_run >= MAX_SAME_SIDE
 		overhead = (not last_was_overhead) if switch_side else last_was_overhead
 
 	# Sometimes a special one (never two in a row).
@@ -423,7 +458,7 @@ func _choose_type(eff: float) -> String:
 			SPECIAL_CHANCE_START,
 			SPECIAL_CHANCE_MAX
 		)
-		if randf() < chance:
+		if rng.randf() < chance:
 			var options: Array[String] = []
 			if overhead:
 				options.append("fall")
@@ -433,7 +468,7 @@ func _choose_type(eff: float) -> String:
 				if eff >= UNLOCK["rise"]:
 					options.append("rise")
 			if not options.is_empty():
-				return options[randi() % options.size()]
+				return options[rng.randi() % options.size()]
 
 	return "overhead" if overhead else "ground"
 
@@ -454,7 +489,7 @@ func _place_at_back(o) -> void:
 		phase_gap = STORM_GAP
 	elif phase == "breather":
 		phase_gap = BREATHER_GAP
-	var gap_px: float = obstacle_speed * _gap_time() * phase_gap * randf_range(GAP_JITTER_MIN, GAP_JITTER_MAX)
+	var gap_px: float = obstacle_speed * _gap_time() * phase_gap * rng.randf_range(GAP_JITTER_MIN, GAP_JITTER_MAX)
 	o.position.x = maxf(rightmost + gap_px, SCREEN_W + 100.0)
 
 	# The distance the player will have reached when this obstacle arrives.
@@ -474,7 +509,7 @@ func _place_at_back(o) -> void:
 
 	var height: float
 	if triangle:
-		height = randf_range(560.0, 680.0)
+		height = rng.randf_range(560.0, 680.0)
 	elif overhead:
 		height = _draw_height(ceiling_heights, ceiling_bag, eff)
 	else:
@@ -489,15 +524,23 @@ func _place_at_back(o) -> void:
 
 # Heights come out of a shuffled "bag", so every height is used before any
 # repeats, but in a different order each time.
+func _shuffle(arr: Array) -> void:
+	for i in range(arr.size() - 1, 0, -1):
+		var j := rng.randi_range(0, i)
+		var tmp = arr[i]
+		arr[i] = arr[j]
+		arr[j] = tmp
+
+
 func _draw_height(list: Array[float], bag: Array[float], eff: float) -> float:
 	if bag.is_empty():
 		bag.assign(list)
-		bag.shuffle()
+		_shuffle(bag)
 	var h: float = bag.pop_back()
 	var jitter := 35.0
 	if eff >= RANDOM_START or cycle >= RANDOM_CYCLE:
 		jitter = 70.0
-	return clampf(h + randf_range(-jitter, jitter), 360.0, 740.0)
+	return clampf(h + rng.randf_range(-jitter, jitter), 360.0, 740.0)
 
 
 # ---------------------------------------------------------------------------
@@ -528,7 +571,7 @@ func _lane_center(o) -> float:
 
 
 func _pick_gem_pattern() -> String:
-	var r := randf()
+	var r := rng.randf()
 	var acc := 0.0
 	for k in GEM_PATTERN_WEIGHTS:
 		var w: float = GEM_PATTERN_WEIGHTS[k]
@@ -546,7 +589,7 @@ func _spawn_gems(prev, o) -> void:
 		pattern = "safe"
 	if pattern == "none":
 		return
-	var count := randi_range(GEM_COUNT_MIN, GEM_COUNT_MAX)
+	var count := rng.randi_range(GEM_COUNT_MIN, GEM_COUNT_MAX)
 	var span: float = o.position.x - prev.position.x
 	var y0 := _lane_center(prev)
 	var bounds := _lane_bounds(o)
@@ -567,10 +610,10 @@ func _spawn_gems(prev, o) -> void:
 				ys.append(lerpf(start, end, float(i) / float(count - 1)))
 		_:
 			# Scatter: a wandering path with gentle steps (easy to follow).
-			var y := randf_range(200.0, 1080.0)
+			var y := rng.randf_range(200.0, 1080.0)
 			for i in count:
 				ys.append(y)
-				y = clampf(y + randf_range(-130.0, 130.0), 120.0, 1160.0)
+				y = clampf(y + rng.randf_range(-130.0, 130.0), 120.0, 1160.0)
 
 	for i in count:
 		var g = _free_gem()
@@ -594,20 +637,17 @@ func _make_powerup() -> void:
 func _maybe_spawn_powerup(prev, o, eff: float) -> bool:
 	if eff < POWERUP_MIN_DISTANCE or eff - last_powerup_eff < POWERUP_COOLDOWN_M:
 		return false
-	if powerup.active or randf() > POWERUP_CHANCE:
+	# Always draw both numbers, so a daily seed gives everybody the same run.
+	var roll := rng.randf()
+	var pick := rng.randi() % 3
+	if powerup.active or roll > POWERUP_CHANCE:
 		return false
-	var options: Array[String] = []
-	if not has_shield:
-		options.append("shield")
-	if magnet_time <= 0.0:
-		options.append("magnet")
-	if slow_time <= 0.0 and eff >= SLOW_UNLOCK:
-		options.append("slow")
-	if options.is_empty():
-		return false
+	var kinds := ["shield", "magnet", "slow"]
+	if pick == 2 and eff < SLOW_UNLOCK:
+		pick = 0
 	last_powerup_eff = eff
 	var y := (_lane_center(prev) + _lane_center(o)) / 2.0
-	powerup.place(options[randi() % options.size()], (prev.position.x + o.position.x) / 2.0, y)
+	powerup.place(kinds[pick], (prev.position.x + o.position.x) / 2.0, y)
 	return true
 
 
@@ -733,6 +773,19 @@ func _popup(text: String, pos: Vector2, color: Color) -> void:
 # ---------------------------------------------------------------------------
 func _on_start_pressed() -> void:
 	_play(sfx_click)
+	daily_mode = false
+	start_game()
+
+
+func _on_daily_pressed() -> void:
+	_play(sfx_click)
+	daily_mode = true
+	start_game()
+
+
+# Restart keeps whichever mode was being played.
+func _on_restart_pressed() -> void:
+	_play(sfx_click)
 	start_game()
 
 
@@ -786,6 +839,8 @@ func _load_save() -> void:
 		best_distance = int(cfg.get_value("best", "distance", 0))
 		total_gems = int(cfg.get_value("wallet", "gems", 0))
 		sound_on = bool(cfg.get_value("settings", "sound", true))
+		daily_best_date = str(cfg.get_value("daily", "date", ""))
+		daily_best = int(cfg.get_value("daily", "best", 0))
 
 
 func _write_save() -> void:
@@ -794,6 +849,8 @@ func _write_save() -> void:
 	cfg.set_value("best", "distance", best_distance)
 	cfg.set_value("wallet", "gems", total_gems)
 	cfg.set_value("settings", "sound", sound_on)
+	cfg.set_value("daily", "date", daily_best_date)
+	cfg.set_value("daily", "best", daily_best)
 	cfg.save(SAVE_PATH)
 
 

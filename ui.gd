@@ -6,6 +6,7 @@ extends CanvasLayer
 
 signal start_pressed
 signal restart_pressed
+signal daily_pressed
 signal menu_pressed
 signal pause_pressed
 signal resume_pressed
@@ -40,6 +41,7 @@ var over_distance_label: Label
 var over_best_label: Label
 var over_gems_label: Label
 var over_close_label: Label
+var over_title_label: Label
 var gem_label: Label
 var powerup_label: Label
 
@@ -184,9 +186,9 @@ func _finish_splash() -> void:
 # ---------------------------------------------------------------------------
 # Screens
 # ---------------------------------------------------------------------------
-func show_menu(best_score: int, best_distance: int, gems: int, sound_on: bool) -> void:
+func show_menu(best_score: int, best_distance: int, gems: int, sound_on: bool, daily_line: String) -> void:
 	_hide_screens()
-	menu_best_label.text = "Best score: %d\nBest distance: %dm\nGems: %d" % [best_score, best_distance, gems]
+	menu_best_label.text = "Best score: %d\nBest distance: %dm\nGems: %d\n%s" % [best_score, best_distance, gems, daily_line]
 	set_sound_text(sound_on)
 	menu_panel.show()
 
@@ -204,18 +206,19 @@ func show_paused(sound_on: bool) -> void:
 	pause_panel.show()
 
 
-func show_game_over(score: int, distance_m: int, best_score: int, new_best: bool, gems: int, total_gems: int, close_calls: int) -> void:
+func show_game_over(score: int, distance_m: int, best_score: int, new_best: bool, gems: int, total_gems: int, close_calls: int, daily: bool) -> void:
 	_hide_screens()
 	_set_hud_visible(false)
 	over_score_label.text = "Score: %d" % score
 	over_distance_label.text = "Distance: %dm" % distance_m
 	over_gems_label.text = "Gems: +%d   (total %d)" % [gems, total_gems]
 	over_close_label.text = "Close calls: %d" % close_calls
+	over_title_label.text = "DAILY\nCHALLENGE" if daily else "GAME OVER"
 	if new_best:
 		over_best_label.text = "NEW BEST!"
 		over_best_label.add_theme_color_override("font_color", TITLE_COLOR)
 	else:
-		over_best_label.text = "Best: %d" % best_score
+		over_best_label.text = ("Today's best: %d" if daily else "Best: %d") % best_score
 		over_best_label.add_theme_color_override("font_color", TEXT_COLOR)
 	over_panel.show()
 
@@ -295,6 +298,7 @@ func _build_menu() -> void:
 	menu_best_label = _add_label(box, "", 32, TEXT_COLOR)
 	_add_spacer(box, 30.0)
 	_add_button(box, "PLAY", func(): start_pressed.emit())
+	_add_button(box, "DAILY CHALLENGE", func(): daily_pressed.emit(), 34)
 	menu_sound_button = _add_button(box, "SOUND: ON", func(): sound_pressed.emit(), 30)
 
 
@@ -313,7 +317,7 @@ func _build_game_over() -> void:
 	var parts := _make_overlay()
 	over_panel = parts[0]
 	var box: VBoxContainer = parts[1]
-	_add_label(box, "GAME OVER", 88, TITLE_COLOR)
+	over_title_label = _add_label(box, "GAME OVER", 88, TITLE_COLOR)
 	over_score_label = _add_label(box, "", 44, TEXT_COLOR)
 	over_distance_label = _add_label(box, "", 44, TEXT_COLOR)
 	over_gems_label = _add_label(box, "", 36, Color(0.45, 0.92, 1.0))
