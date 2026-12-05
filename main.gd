@@ -66,6 +66,17 @@ const CLOSE_CALL_PX := 30.0        # passing closer than this counts as a close 
 const CLOSE_CALL_BONUS := 2        # bonus score
 
 # ---------------------------------------------------------------------------
+# RHYTHM: normal stretches, then a short STORM (tighter gaps, double close-call
+# bonus) or a BREATHER (roomier gaps, always some gems)
+# ---------------------------------------------------------------------------
+const PHASE_START := 200.0         # rhythm begins at this distance (m)
+const NORMAL_RUN := 7              # obstacles in a normal stretch
+const SPECIAL_RUN := 5             # obstacles in a storm / breather
+const STORM_GAP := 0.9             # gap multiplier
+const BREATHER_GAP := 1.2
+const COMBO_MAX := 5               # close-call combo caps at x5
+
+# ---------------------------------------------------------------------------
 # POWER-UPS
 # ---------------------------------------------------------------------------
 const POWERUP_MIN_DISTANCE := 120.0    # none before this distance (m)
@@ -111,6 +122,9 @@ var last_powerup_eff := -1000.0
 
 var gems_run := 0
 var close_calls := 0
+var close_streak := 0
+var phase := "normal"
+var phase_left := NORMAL_RUN
 var gem_streak := 0
 var last_gem_msec := -10000
 
@@ -312,6 +326,9 @@ func _reset_world() -> void:
 	ceiling_bag.clear()
 	gems_run = 0
 	close_calls = 0
+	close_streak = 0
+	phase = "normal"
+	phase_left = NORMAL_RUN
 	gem_streak = 0
 	has_shield = false
 	magnet_time = 0.0
@@ -351,6 +368,26 @@ func _add_score(amount: int) -> void:
 func _gap_time() -> float:
 	var t := clampf(distance / GAP_TIME_END_DISTANCE, 0.0, 1.0)
 	return lerpf(GAP_TIME_START, GAP_TIME_END, t)
+
+
+# Counts obstacles and switches between normal / storm / breather.
+func _advance_phase() -> void:
+	if distance < PHASE_START:
+		return
+	phase_left -= 1
+	if phase_left > 0:
+		return
+	if phase == "normal":
+		phase = "storm" if randf() < 0.5 else "breather"
+		phase_left = SPECIAL_RUN
+		if state == State.PLAYING:
+			if phase == "storm":
+				_popup("STORM!", Vector2(360.0, 420.0), Color(1.0, 0.55, 0.45))
+			else:
+				_popup("BREATHER", Vector2(360.0, 420.0), Color(0.55, 1.0, 0.8))
+	else:
+		phase = "normal"
+		phase_left = NORMAL_RUN
 
 
 func _start_new_cycle() -> void:
@@ -404,6 +441,7 @@ func _choose_type(eff: float) -> String:
 # Sends an obstacle to the back of the line, a (slightly random) gap behind
 # the right-most one, and decides what kind of obstacle it becomes.
 func _place_at_back(o) -> void:
+	_advance_phase()
 	var rightmost: float = 0.0
 	var prev = null
 	for other in obstacles:
@@ -411,7 +449,12 @@ func _place_at_back(o) -> void:
 			rightmost = other.position.x
 			prev = other
 
-	var gap_px: float = obstacle_speed * _gap_time() * randf_range(GAP_JITTER_MIN, GAP_JITTER_MAX)
+	var phase_gap := 1.0
+	if phase == "storm":
+		phase_gap = STORM_GAP
+	elif phase == "breather":
+		phase_gap = BREATHER_GAP
+	var gap_px: float = obstacle_speed * _gap_time() * phase_gap * randf_range(GAP_JITTER_MIN, GAP_JITTER_MAX)
 	o.position.x = maxf(rightmost + gap_px, SCREEN_W + 100.0)
 
 	# The distance the player will have reached when this obstacle arrives.
@@ -499,6 +542,8 @@ func _pick_gem_pattern() -> String:
 # trusted to show where the next gap is.
 func _spawn_gems(prev, o) -> void:
 	var pattern := _pick_gem_pattern()
+	if pattern == "none" and phase == "breather":
+		pattern = "safe"
 	if pattern == "none":
 		return
 	var count := randi_range(GEM_COUNT_MIN, GEM_COUNT_MAX)
@@ -649,9 +694,19 @@ func _check_close_call(o) -> void:
 		o.close_checked = true
 		if o.min_clear >= 0.0 and o.min_clear <= CLOSE_CALL_PX:
 			close_calls += 1
-			_add_score(CLOSE_CALL_BONUS)
+			close_streak += 1
+			var combo := mini(close_streak, COMBO_MAX)
+			var bonus := CLOSE_CALL_BONUS * combo
+			if phase == "storm":
+				bonus *= 2
+			_add_score(bonus)
 			_play(sfx_close)
-			_popup("CLOSE CALL! +%d" % CLOSE_CALL_BONUS, player.position, Color(0.99, 0.90, 0.54))
+			var text := "CLOSE CALL! +%d" % bonus
+			if combo > 1:
+				text = "CLOSE CALL x%d! +%d" % [combo, bonus]
+			_popup(text, player.position, Color(0.99, 0.90, 0.54))
+		else:
+			close_streak = 0
 
 
 func _popup(text: String, pos: Vector2, color: Color) -> void:
